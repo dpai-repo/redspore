@@ -33,10 +33,24 @@
       </div>
 
       <div class="weapons-box panel">
-        <div><span class="w-icon">➤</span> SEEKER <b id="missiles">3</b></div>
-        <div id="pulse-row"><span class="w-icon">◉</span> PULSE <b id="bombs">2</b></div>
+        <div><span class="w-icon">➤</span> SEEKER <span id="missile-pips" class="pips"></span> <b id="missiles">3</b></div>
+        <div id="pulse-row"><span class="w-icon">◉</span> PULSE <span id="bomb-pips" class="pips"></span> <b id="bombs">2</b></div>
         <div class="w-hint" id="weapon-hint">MBTN / SHIFT · SPACE</div>
       </div>
+
+      <div id="pad-nav" class="panel hidden"><span id="pad-arrow">▲</span> PAD <b id="pad-dist">0m</b></div>
+
+      <div id="pitch-ladder" class="panel hidden">
+        <div id="ladder-label">LEVEL</div>
+        <div class="ladder-track">
+          <div id="ladder-tol"></div>
+          <div id="ladder-tick"></div>
+        </div>
+        <div id="ladder-vs">VS 0.0</div>
+      </div>
+
+      <div id="nose-pip" class="hidden"></div>
+      <div id="lock-bracket" class="hidden"></div>
 
       <div id="message"></div>
       <div id="score-pop"></div>
@@ -48,7 +62,7 @@
     <!-- Title / attract screen -->
     <div id="title-screen" class="screen">
       <div class="title-panel panel-heavy">
-        <h1>REDSPORE</h1>
+        <h1>REDSP<span class="word-o">O</span>RE</h1>
         <p class="tagline">One lifter. One island. A creeping red tide.</p>
         <p class="sub">
           Alien sowers are seeding a mutating spore across the island.
@@ -67,7 +81,7 @@
             <tr><td>Mouse</td><td>Pitch &amp; turn (mouse up = nose down). Tilt persists — bring it back to centre to level out.</td></tr>
             <tr><td>Hold LMB</td><td>Thrust along the lifter's underside. No thrust = falling. There's a ceiling!</td></tr>
             <tr><td>Hold RMB</td><td>Cannon. Every round costs 1 point — aim carefully!</td></tr>
-            <tr><td>Middle mouse / Shift</td><td>Launch a Seeker missile (homing).</td></tr>
+            <tr><td>Middle mouse / Shift</td><td>Launch a Seeker missile (homing). Landed on the pad? It rearms Seekers &amp; Pulse bombs (+1/sec) while refuelling.</td></tr>
             <tr><td>Space</td><td>Pulse bomb (short range; Original/Training only).</td></tr>
             <tr><td>W A S D</td><td>Keyboard steering fallback.</td></tr>
             <tr><td>Tab</td><td>Scanner zoom. &nbsp; <b>P</b> pause &nbsp; <b>M</b> mute</td></tr>

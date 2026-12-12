@@ -31,6 +31,17 @@ export function canLand(pitchAbs: number, impactSpeed: number, horizSpeed: numbe
   return pitchAbs < tol && impactSpeed < 5.5 && horizSpeed < 5;
 }
 
+/**
+ * Pad rearm accumulator: while landed on the pad, earns +1 munition per
+ * full second (timer carries the remainder). Pure helper for testability.
+ */
+export function rearmGain(timer: number, dt: number): { gain: number; timer: number } {
+  let t = timer + dt;
+  let gain = 0;
+  while (t >= 1) { gain++; t -= 1; }
+  return { gain, timer: t };
+}
+
 /** Extra lives earned at/above the next score threshold (5,000 pts per life, SPEC §6.4). */
 export function awardExtraLives(score: number, nextLifeAt: number): { livesGained: number; nextLifeAt: number } {
   let livesGained = 0;

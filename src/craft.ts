@@ -20,35 +20,148 @@ function cone(r: number, h: number, seg: number, mat: THREE.Material, x = 0, y =
   return m;
 }
 
-/** The player's craft: one underside thruster, nose cannon. Forward is -Z. */
+function hazardTexture(): THREE.CanvasTexture {
+  const c = document.createElement("canvas");
+  c.width = 128; c.height = 32;
+  const ctx = c.getContext("2d")!;
+  ctx.fillStyle = "#e8641c";
+  ctx.fillRect(0, 0, 128, 32);
+  ctx.fillStyle = "#23272c";
+  for (let x = -32; x < 160; x += 32) {
+    ctx.beginPath();
+    ctx.moveTo(x, 32); ctx.lineTo(x + 16, 0); ctx.lineTo(x + 32, 0); ctx.lineTo(x + 16, 32);
+    ctx.closePath(); ctx.fill();
+  }
+  const tex = new THREE.CanvasTexture(c);
+  tex.wrapS = THREE.RepeatWrapping;
+  tex.repeat.set(3, 1);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  return tex;
+}
+
+/**
+ * The player's craft — a near-future earthly VTOL "Warden lifter":
+ * blended fuselage, twin nacelle booms, chin cannon, sensor ball, and a
+ * gimballed belly nozzle (the visual of the single-thruster mechanic).
+ * Forward is -Z. userData: { nozzle, navL, navR, navT }.
+ */
 export function makeWarden() {
   const g = new THREE.Group();
-  const hullMat = std("#c8a24a");
-  const darkMat = std("#4c4f55");
-  const redMat = std("#b03a2a");
-  g.add(box(1.7, 0.65, 3.4, hullMat));
-  const nose = cone(0.62, 1.5, 4, redMat, 0, 0, -2.35);
-  nose.rotation.x = -Math.PI / 2; nose.rotation.y = Math.PI / 4;
+  const topMat = std("#c9ced3");
+  const gunMat = std("#4b545c");
+  const orangeMat = std("#e8641c");
+  const darkMat = std("#2c3136");
+
+  // Blended fuselage + gunmetal belly.
+  const body = new THREE.Mesh(new THREE.SphereGeometry(1, 14, 10), topMat);
+  body.scale.set(1.05, 0.62, 2.35);
+  body.position.set(0, 0.05, 0.2);
+  g.add(body);
+  g.add(box(1.5, 0.5, 3.1, gunMat, 0, -0.42, 0.25));
+
+  // Tapered nose + pitot probe.
+  const nose = cone(0.58, 2.3, 10, topMat, 0, 0.02, -2.5);
+  nose.rotation.x = -Math.PI / 2;
   g.add(nose);
-  g.add(box(4.8, 0.16, 1.15, hullMat, 0, 0.08, 0.65)); // wings
-  g.add(box(4.8, 0.18, 0.3, redMat, 0, 0.08, 1.15));
-  g.add(box(0.16, 1.15, 1.05, redMat, 0, 0.62, 1.7)); // tail fin
-  g.add(box(2.3, 0.14, 0.85, hullMat, 0, 0.1, 1.75));
-  const canopy = new THREE.Mesh(new THREE.SphereGeometry(0.52, 10, 8), std("#9fd8e8", { emissive: "#1b4a5c", roughness: 0.25 }));
-  canopy.scale.set(0.85, 0.6, 1.35); canopy.position.set(0, 0.45, -0.75);
+  const pitot = new THREE.Mesh(new THREE.CylinderGeometry(0.045, 0.045, 1.2, 6), darkMat);
+  pitot.rotation.x = Math.PI / 2; pitot.position.set(0, 0.02, -4.05);
+  g.add(pitot);
+
+  // Canopy + sensor ball (offset, earthly asymmetric detail).
+  const canopy = new THREE.Mesh(new THREE.SphereGeometry(0.62, 12, 9), std("#7fd4e8", { emissive: "#14424f", roughness: 0.2 }));
+  canopy.scale.set(0.9, 0.55, 1.5); canopy.position.set(0, 0.52, -0.85);
   g.add(canopy);
-  const barrel = new THREE.Mesh(new THREE.CylinderGeometry(0.09, 0.09, 1.5, 6), darkMat);
-  barrel.rotation.x = Math.PI / 2; barrel.position.set(0, -0.05, -3.1);
+  const ball = new THREE.Mesh(new THREE.SphereGeometry(0.34, 10, 8), darkMat);
+  ball.position.set(0.58, -0.32, -1.75);
+  g.add(ball);
+  const lens = new THREE.Mesh(new THREE.SphereGeometry(0.15, 8, 6), new THREE.MeshBasicMaterial({ color: "#7ee0ff" }));
+  lens.position.set(0.58, -0.32, -2.05);
+  g.add(lens);
+
+  // Chin cannon housing + barrel (fires along the nose axis).
+  g.add(box(0.55, 0.42, 1.3, darkMat, 0, -0.42, -2.0));
+  const barrel = new THREE.Mesh(new THREE.CylinderGeometry(0.09, 0.11, 1.7, 8), gunMat);
+  barrel.rotation.x = Math.PI / 2; barrel.position.set(0, -0.42, -3.35);
   g.add(barrel);
-  const nozzle = new THREE.Mesh(new THREE.CylinderGeometry(0.42, 0.72, 0.5, 10), darkMat);
-  nozzle.position.set(0, -0.5, 0.2);
-  g.add(nozzle);
-  const flame = cone(0.5, 1.9, 8, new THREE.MeshBasicMaterial({ color: "#ffb340", transparent: true, opacity: 0.9 }), 0, -1.55, 0.2);
-  flame.rotation.x = Math.PI; // tip downwards
+
+  // Twin nacelle booms with intake rings + pylon fairings.
+  for (const s of [-1, 1]) {
+    g.add(box(0.55, 0.6, 3.4, gunMat, s * 1.6, 0.1, 0.9));
+    const intake = new THREE.Mesh(new THREE.TorusGeometry(0.6, 0.2, 10, 18), topMat);
+    intake.position.set(s * 1.6, 0.1, -0.75);
+    g.add(intake);
+    const intakeDark = new THREE.Mesh(new THREE.CircleGeometry(0.55, 16), new THREE.MeshBasicMaterial({ color: "#14171a" }));
+    intakeDark.position.set(s * 1.6, 0.1, -0.78);
+    intakeDark.rotation.y = Math.PI; // face forward
+    g.add(intakeDark);
+    const rear = new THREE.Mesh(new THREE.CylinderGeometry(0.3, 0.44, 0.85, 10), darkMat);
+    rear.rotation.x = Math.PI / 2; rear.position.set(s * 1.6, 0.1, 2.75);
+    g.add(rear);
+    const pylon = box(1.0, 0.18, 1.5, topMat, s * 1.0, 0.3, 0.5);
+    g.add(pylon);
+    // Swept wing panel + orange tip + winglet.
+    const wing = box(2.6, 0.14, 1.05, topMat, s * 2.45, 0.32, 0.55);
+    wing.rotation.y = -s * 0.22;
+    g.add(wing);
+    const tip = box(0.75, 0.16, 0.92, orangeMat, s * 3.62, 0.34, 0.88);
+    tip.rotation.y = -s * 0.22;
+    g.add(tip);
+    const winglet = box(0.12, 0.8, 0.72, orangeMat, s * 3.8, 0.68, 0.98);
+    winglet.rotation.z = -s * 0.22;
+    g.add(winglet);
+    // V-tail fin on each boom.
+    const fin = box(0.14, 1.15, 1.0, gunMat, s * 1.6, 0.72, 2.35);
+    fin.rotation.z = -s * 0.45;
+    g.add(fin);
+  }
+
+  // Tailplane + centre fin.
+  g.add(box(1.9, 0.12, 0.7, topMat, 0, 0.55, 2.55));
+  g.add(box(0.14, 1.0, 0.9, orangeMat, 0, 0.72, 2.4));
+
+  // Gimballed belly nozzle: pivots with pitch; flame is its child (tip down).
+  const nozzle = new THREE.Group();
+  nozzle.position.set(0, -0.6, 0.35);
+  nozzle.name = "nozzle";
+  const housing = new THREE.Mesh(new THREE.CylinderGeometry(0.62, 0.8, 0.55, 12), gunMat);
+  housing.position.y = -0.25;
+  nozzle.add(housing);
+  const hazard = new THREE.Mesh(
+    new THREE.CylinderGeometry(0.82, 0.88, 0.34, 12),
+    new THREE.MeshStandardMaterial({ map: hazardTexture(), roughness: 0.8 })
+  );
+  hazard.position.y = -0.62;
+  nozzle.add(hazard);
+  const flame = cone(0.52, 2.0, 10, new THREE.MeshBasicMaterial({ color: "#ffb340", transparent: true, opacity: 0.9 }), 0, -1.85, 0);
+  flame.rotation.x = Math.PI; // tip downwards, away from the craft
   flame.visible = false;
   flame.name = "flame";
-  g.add(flame);
-  for (const sx of [-0.85, 0.85]) g.add(box(0.14, 0.14, 2.4, darkMat, sx, -0.72, 0.1)); // skids
+  nozzle.add(flame);
+  g.add(nozzle);
+  g.userData.nozzle = nozzle;
+
+  // Skid gear with struts.
+  for (const s of [-1, 1]) {
+    for (const dz of [-0.7, 0.9]) {
+      const strut = box(0.14, 0.85, 0.14, gunMat, s * 0.85, -0.85, dz + 0.15);
+      strut.rotation.z = s * 0.5;
+      g.add(strut);
+    }
+    g.add(box(0.16, 0.16, 2.9, darkMat, s * 1.05, -1.18, 0.15));
+  }
+
+  // Navigation lights (blinked in syncPlayerMesh).
+  const mkLight = (color: string, x: number, y: number, z: number) => {
+    const m = new THREE.Mesh(new THREE.SphereGeometry(0.13, 8, 6), new THREE.MeshBasicMaterial({ color }));
+    m.position.set(x, y, z);
+    g.add(m);
+    return m;
+  };
+  g.userData.navL = mkLight("#ff3b30", -3.85, 0.72, 0.98);
+  g.userData.navR = mkLight("#35e065", 3.85, 0.72, 0.98);
+  g.userData.navT = mkLight("#ffffff", 0, 1.28, 2.45);
+
+  g.scale.setScalar(1.12);
   return g;
 }
 

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { PRESETS, awardExtraLives, canLand, waveComposition } from "../src/rules";
+import { PRESETS, awardExtraLives, canLand, rearmGain, waveComposition } from "../src/rules";
 import { mulberry32 } from "../src/util";
 
 describe("canLand (SPEC §3.4)", () => {
@@ -45,6 +45,19 @@ describe("waveComposition (SPEC §8)", () => {
       expect(s).toBeGreaterThanOrEqual(prev);
       prev = s;
     }
+  });
+});
+
+describe("rearmGain (pad rearm, +1 munition per second on pad)", () => {
+  it("accumulates fractional seconds without granting", () => {
+    expect(rearmGain(0, 0.5)).toEqual({ gain: 0, timer: 0.5 });
+    expect(rearmGain(0.4, 0.4)).toEqual({ gain: 0, timer: 0.8 });
+  });
+  it("grants one per full second and keeps the remainder", () => {
+    expect(rearmGain(0.9, 0.2).gain).toBe(1);
+    expect(rearmGain(0.9, 0.2).timer).toBeCloseTo(0.1, 9);
+    expect(rearmGain(0, 2.3).gain).toBe(2);
+    expect(rearmGain(0, 2.3).timer).toBeCloseTo(0.3, 9);
   });
 });
 

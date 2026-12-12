@@ -4,7 +4,7 @@ import { World, WORLD_SIZE, HALF } from "./world";
 import { makeWarden, makeEnemy, makeBlobShadow, recolorBlighted, ENEMY_RADIUS, type EnemyKind } from "./craft";
 import { SynthAudio } from "./audio";
 import { clamp, lerp, angleDelta, fmtInt } from "./util";
-import { PRESETS, waveComposition, canLand, awardExtraLives, type PresetKey } from "./rules";
+import { PRESETS, waveComposition, canLand, awardExtraLives, rearmGain, type PresetKey } from "./rules";
 
 const $ = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as T;
 
@@ -84,6 +84,7 @@ class Game {
   keys = new Set<string>();
   mouseThrust = false; mouseFire = false;
   fireCd = 0; missileCd = 0;
+  seekerRearmT = 0; pulseRearmT = 0;
   locked = false;
 
   enemies: Enemy[] = [];
@@ -110,6 +111,12 @@ class Game {
   fpsEma = 16;
   adaptT = 2;
   attractWp = 0;
+  // Attract-mode demo director (see setupDemo/updateAttract).
+  demoActive = false;
+  demoPhase = 0;
+  demoT = 0;
+  demoFired = false;
+  demoPoint = new THREE.Vector3();
   stars!: THREE.Points;
   clock = new THREE.Clock();
   private rebinding: keyof Binds | null = null;
@@ -156,7 +163,7 @@ class Game {
     this.scene.add(this.particlePts);
 
     // Bullet + missile pools.
-    const bulletGeo = new THREE.BoxGeometry(0.14, 0.14, 1.6);
+    const bulletGeo = new THREE.BoxGeometry(0.22, 0.22, 2.6);
     for (let i = 0; i < 90; i++) {
       const mesh = new THREE.Mesh(bulletGeo, new THREE.MeshBasicMaterial({ color: "#ffd75e" }));
       mesh.visible = false; this.scene.add(mesh);
@@ -180,7 +187,7 @@ class Game {
 
     this.world = new World(this.newSeed(), this.landRatio);
     this.scene.add(this.world.group);
-    this.resetPlayerToPad();
+    this.setupDemo(false);
     this.bindInput();
     this.bindUI();
     this.applySettingsToUI();
@@ -373,12 +380,12 @@ class Game {
     this.state = "title";
     this.exitLock();
     this.audio.setThrust(0);
-    this.clearEntities();
-    this.resetPlayerToPad();
+    this.setupDemo(true);
     this.showOnly("title-screen");
   }
 
   startRun() {
+    this.demoActive = false;
     this.audio.unlock();
     this.pixelRatioCap = this.basePixelCap;
     this.particleScale = 1; this.fpsEma = 16; this.adaptT = 2;
@@ -414,9 +421,13 @@ class Game {
     push("dart", comp.dart);
     push("interceptor", comp.interceptor);
     push("lure", comp.lure);
-    // First two are always sowers; shuffle the rest.
+    // First two are always sowers; shuffle the rest, but hold Interceptors
+    // until about a third of the way through the wave (fairer wave-3 ramp).
     const rest = q.slice(2).sort(() => Math.random() - 0.5);
-    this.spawnQueue = q.slice(0, 2).concat(rest);
+    const restStage = rest.filter((k) => k !== "interceptor");
+    const fighters = rest.filter((k) => k === "interceptor");
+    const insertAt = Math.floor(restStage.length / 3);
+    this.spawnQueue = q.slice(0, 2).concat(restStage.slice(0, insertAt), fighters, restStage.slice(insertAt));
     this.spawnT = 0.8;
     this.waveActive = true;
     this.radarZoom = false;
@@ -604,8 +615,8 @@ class Game {
     const preset = this.preset();
     // --- stick sources
     if (autopilot) {
-      const wp = this.autopilotTarget();
-      this.autopilotSteer(wp, dt);
+      if (this.demoActive) this.demoSteer(dt);
+      else this.autopilotSteer(this.autopilotTarget(), dt);
     } else if (this.state === "playing" && !this.dead) {
       const keyRate = 2.4 * dt;
       let keyUsed = false;
@@ -690,9 +701,24 @@ class Game {
       }
     }
 
-    // Refuel on pad.
+    // Refuel + rearm on pad (+1 munition/sec up to stock floors of 3 Seekers / 2 Pulse).
+    if (!this.grounded || !this.onPad) { this.seekerRearmT = 0; this.pulseRearmT = 0; }
     if (this.grounded && this.onPad && !this.dead && this.state === "playing") {
       this.fuel = Math.min(100, this.fuel + 35 * dt);
+      const sg = rearmGain(this.seekerRearmT, dt);
+      this.seekerRearmT = sg.timer;
+      if (sg.gain > 0 && this.missiles < 3) {
+        this.missiles = Math.min(3, this.missiles + sg.gain);
+        if (this.missiles >= 3) this.showMessage("SEEKERS REARMED!", 1.4);
+      }
+      if (this.bombsEnabled()) {
+        const pg = rearmGain(this.pulseRearmT, dt);
+        this.pulseRearmT = pg.timer;
+        if (pg.gain > 0 && this.bombs < 2) {
+          this.bombs = Math.min(2, this.bombs + pg.gain);
+          if (this.bombs >= 2) this.showMessage("PULSE BOMBS REARMED!", 1.4);
+        }
+      }
     }
     if (this.fuel <= 0 && !this.grounded && !this.dead && !autopilot && this.state === "playing") {
       this.showMessage("OUT OF FUEL!", 1.2);
@@ -740,6 +766,15 @@ class Game {
     this.playerMesh.position.copy(this.pos);
     const euler = new THREE.Euler(-this.pitch, this.yaw, clamp(-this.stickX * 0.35, -0.4, 0.4), "YXZ");
     this.playerMesh.quaternion.setFromEuler(euler);
+    // Gimballed nozzle follows pitch; nav lights strobe.
+    const nozzle = this.playerMesh.userData.nozzle as THREE.Group | undefined;
+    if (nozzle) nozzle.rotation.x = this.pitch * 0.55;
+    const navL = this.playerMesh.userData.navL as THREE.Object3D | undefined;
+    const navR = this.playerMesh.userData.navR as THREE.Object3D | undefined;
+    const navT = this.playerMesh.userData.navT as THREE.Object3D | undefined;
+    if (navL) navL.visible = this.elapsed % 1.2 < 0.1;
+    if (navR) navR.visible = (this.elapsed + 0.6) % 1.2 < 0.1;
+    if (navT) navT.visible = this.elapsed % 0.9 < 0.45;
   }
 
   // Autopilot (attract mode): circuit around the island.
@@ -759,6 +794,156 @@ class Game {
     this.stickY = this.pos.y < wp.y - 1.5 ? 0.42 : this.pos.y > wp.y + 3 ? -0.12 : 0.14;
     this.autopilotThrust = this.vel.y < 1.2 || this.pos.y < wp.y;
     if (distH < 22) this.attractWp = (this.attractWp + 1) % 4;
+  }
+
+  // ---------------- attract-mode demo director ----------------
+  craftForward(): THREE.Vector3 {
+    const q = new THREE.Quaternion().setFromEuler(new THREE.Euler(-this.pitch, this.yaw, 0, "YXZ"));
+    return new THREE.Vector3(0, 0, -1).applyQuaternion(q);
+  }
+
+  setupDemo(rebuild: boolean) {
+    this.demoActive = true;
+    this.wave = 1;
+    this.islandIndex = 0;
+    this.landRatio = 0.68;
+    if (rebuild) {
+      this.clearEntities();
+      this.world.dispose(); this.scene.remove(this.world.group);
+      this.world = new World(this.newSeed(), this.landRatio);
+      this.scene.add(this.world.group);
+    } else {
+      this.clearEntities();
+    }
+    this.resetPlayerToPad();
+    this.spawnEnemy("sower", this.randomLandPoint(70, 200));
+    this.spawnEnemy("sower", this.randomLandPoint(70, 200));
+    this.spawnEnemy("skimmer", this.randomLandPoint(40, 170));
+    for (const e of this.enemies) e.required = false; // demo cast never gates a wave
+    this.setDemoPhase(0);
+  }
+
+  setDemoPhase(n: number) {
+    this.demoPhase = n;
+    this.demoT = 0;
+    this.demoFired = false;
+  }
+
+  demoSteer(_dt: number) {
+    if (this.demoPhase === 7) { // parked on the pad between loops
+      this.stickX = 0; this.stickY = 0; this.autopilotThrust = false;
+      return;
+    }
+    const p = this.demoPoint;
+    const dx = p.x - this.pos.x, dz = p.z - this.pos.z;
+    const desiredYaw = Math.atan2(-dx, -dz);
+    const d = angleDelta(desiredYaw, this.yaw);
+    this.stickX = clamp(-d * 1.35, -1, 1);
+    const altErr = p.y - this.pos.y;
+    const distH = Math.hypot(dx, dz);
+    this.stickY = altErr > 4 ? 0.5 : altErr < -4 ? -0.08 : distH > 40 ? 0.34 : 0.16;
+    this.autopilotThrust = this.vel.y < 1.2 || altErr > 0;
+  }
+
+  spawnDemoMissile(target: Enemy) {
+    const m = this.missilesPool.find((x) => !x.active);
+    if (!m) return;
+    const fwdH = new THREE.Vector3(-Math.sin(this.yaw), 0, -Math.cos(this.yaw));
+    m.active = true; m.life = 7; m.target = target;
+    m.group.visible = true;
+    m.group.position.copy(this.pos).addScaledVector(fwdH, 3).add(new THREE.Vector3(0, -0.8, 0));
+    m.vel.copy(fwdH).multiplyScalar(24).addScaledVector(this.vel, 0.5);
+    this.audio.missileLaunch();
+  }
+
+  /** Scripted ~40s attract loop: takeoff → transit → strafe → climb → Seeker shot → low pass → land → reset. */
+  updateAttract(dt: number) {
+    if (!this.demoActive) return;
+    this.demoT += dt;
+    const pad = this.world.padPos;
+    const sowers = this.enemies.filter((e) => e.kind === "sower");
+    const anyTarget = sowers[0] ?? this.enemies.find((e) => e.kind !== "mireling") ?? null;
+
+    switch (this.demoPhase) {
+      case 0: { // takeoff & climb
+        this.demoPoint.set(pad.x, pad.y + 38, pad.z);
+        if (this.demoT > 6 || this.pos.y > pad.y + 34) this.setDemoPhase(1);
+        break;
+      }
+      case 1: { // transit to a point behind the first Sower
+        if (!anyTarget) { this.setDemoPhase(3); break; }
+        const tp = anyTarget.group.position;
+        const back = anyTarget.vel.clone(); back.y = 0;
+        if (back.lengthSq() > 0.1) back.normalize().multiplyScalar(-20); else back.set(0, 0, 0);
+        this.demoPoint.set(tp.x + back.x, tp.y + 7, tp.z + back.z);
+        if (this.pos.distanceTo(tp) < 58 || this.demoT > 9) this.setDemoPhase(2);
+        break;
+      }
+      case 2: { // strafing run on the Sower
+        const t = sowers[0] ?? null;
+        if (!t) { this.setDemoPhase(3); break; }
+        const tp = t.group.position.clone().addScaledVector(t.vel, 0.35);
+        this.demoPoint.copy(tp);
+        this.demoPoint.y += 2;
+        const fwd = this.craftForward();
+        const to = t.group.position.clone().sub(this.pos);
+        const dist = to.length();
+        const ang = fwd.angleTo(to.clone().normalize());
+        if (ang < 0.14 && dist < 75 && dist > 10 && this.fireCd <= 0) {
+          this.fireCd = 0.11;
+          const dir = to.normalize();
+          dir.x += (Math.random() - 0.5) * 0.015;
+          dir.y += (Math.random() - 0.5) * 0.015;
+          dir.z += (Math.random() - 0.5) * 0.015;
+          dir.normalize();
+          this.spawnBullet(this.pos.clone().addScaledVector(fwd, 3.8), dir.multiplyScalar(160), true);
+        }
+        if (this.demoT > 4.5 || dist < 13) this.setDemoPhase(3);
+        break;
+      }
+      case 3: { // climb away (target fixed once, on entry)
+        if (!this.demoFired) {
+          this.demoFired = true;
+          const fwdH = new THREE.Vector3(-Math.sin(this.yaw), 0, -Math.cos(this.yaw));
+          this.demoPoint.copy(this.pos).addScaledVector(fwdH, 110);
+          this.demoPoint.y = this.pos.y + 36;
+        }
+        if (this.demoT > 3.5) this.setDemoPhase(4);
+        break;
+      }
+      case 4: { // Seeker shot at the second Sower, then head home high
+        if (!this.demoFired) {
+          this.demoFired = true;
+          const t = sowers[1] ?? sowers[0] ?? anyTarget;
+          if (t) this.spawnDemoMissile(t);
+        }
+        this.demoPoint.set(pad.x, pad.y + 42, pad.z);
+        if (this.demoT > 4) this.setDemoPhase(5);
+        break;
+      }
+      case 5: { // low pass over the infected ground near the first Sower
+        const t = sowers[0] ?? anyTarget;
+        if (t) {
+          const tp = t.group.position;
+          this.demoPoint.set(tp.x - t.vel.x * 6, this.groundAt(tp.x, tp.z) + 5, tp.z - t.vel.z * 6);
+        } else {
+          this.demoPoint.set(pad.x, pad.y + 20, pad.z);
+        }
+        if (this.demoT > 5) this.setDemoPhase(6);
+        break;
+      }
+      case 6: { // return and land on the pad
+        const distH = Math.hypot(pad.x - this.pos.x, pad.z - this.pos.z);
+        this.demoPoint.set(pad.x, distH > 14 ? pad.y + 16 : pad.y + 1.3, pad.z);
+        if ((this.grounded && this.onPad) || this.demoT > 10) this.setDemoPhase(7);
+        break;
+      }
+      case 7: { // parked breather, then rebuild the demo island and loop
+        this.demoPoint.copy(this.pos);
+        if (this.demoT > 2.5) this.setupDemo(true);
+        break;
+      }
+    }
   }
 
   // ---------------- weapons ----------------
@@ -1039,6 +1224,7 @@ class Game {
     if (this.spawnQueue.length && this.spawnT <= 0 && activeRequired < 9 && this.state === "playing") {
       const kind = this.spawnQueue.shift()!;
       this.spawnEnemy(kind);
+      if (kind === "interceptor") this.showMessage("INTERCEPTOR DETECTED!", 2.0);
       this.spawnT = Math.max(0.55, 1.3 - this.wave * 0.06);
     }
 
@@ -1420,9 +1606,13 @@ class Game {
   updateCamera(dt: number) {
     const fwdH = new THREE.Vector3(-Math.sin(this.yaw), 0, -Math.cos(this.yaw));
     if (this.state === "title" || this.state === "gameover") {
-      // Slow cinematic orbit framing the flying lifter.
-      const t = this.elapsed * 0.05;
-      const desired = this.pos.clone().add(new THREE.Vector3(Math.cos(t) * 21, 8, Math.sin(t) * 21));
+      // Cinematic orbit around the lifter; distance/height vary by demo phase.
+      const camCfg = [
+        { r: 24, h: 9 }, { r: 20, h: 7 }, { r: 15, h: 3.5 }, { r: 22, h: 8 },
+        { r: 21, h: 7 }, { r: 16, h: 3 }, { r: 20, h: 7 }, { r: 24, h: 10 },
+      ][this.demoPhase] ?? { r: 21, h: 8 };
+      const t = this.elapsed * 0.06;
+      const desired = this.pos.clone().add(new THREE.Vector3(Math.cos(t) * camCfg.r, camCfg.h, Math.sin(t) * camCfg.r));
       this.camPos.lerp(desired, Math.min(1, dt * 1.2));
       this.camera.position.copy(this.camPos);
       this.camera.lookAt(this.pos.clone().add(new THREE.Vector3(0, 1, 0)));
@@ -1463,6 +1653,14 @@ class Game {
     $("missiles").textContent = String(this.missiles);
     $("pulse-row").style.display = this.bombsEnabled() ? "" : "none";
     $("bombs").textContent = String(this.bombs);
+    const pips = (stock: number, floor: number) => {
+      let s = "";
+      const n = Math.max(floor, stock);
+      for (let i = 0; i < n; i++) s += `<span class="pip${i < stock ? " full" : ""}"></span>`;
+      return s;
+    };
+    $("missile-pips").innerHTML = pips(this.missiles, 3);
+    $("bomb-pips").innerHTML = pips(this.bombs, 2);
     $("weapon-hint").textContent = this.bombsEnabled() ? "MBTN / SHIFT · SPACE" : "MBTN / SHIFT";
     $("wave-num").textContent = String(this.wave);
     const hostiles = this.spawnQueue.length + this.enemies.filter((e) => e.required).length;
@@ -1476,11 +1674,69 @@ class Game {
     fill.style.width = clamp(this.fuel, 0, 100) + "%";
     fill.classList.toggle("low", this.fuel < 25);
     $("radar-mode").textContent = this.radarZoom ? "LOCAL" : "ISLAND";
+
+    // Pitch ladder (landing instrument): visible when low and airborne.
+    const aglNow = Math.max(0, this.pos.y - this.groundAt(this.pos.x, this.pos.z));
+    const playing = this.state === "playing" && !this.dead;
+    const tol = this.preset().landingTol;
+    const ladder = $("pitch-ladder");
+    const showLadder = playing && aglNow < 38 && !this.grounded;
+    ladder.classList.toggle("hidden", !showLadder);
+    if (showLadder) {
+      const tolHalf = (tol / MAX_TILT) * 50; // % of half-track
+      const tolEl = $("ladder-tol");
+      tolEl.style.left = `${50 - tolHalf}%`;
+      tolEl.style.width = `${tolHalf * 2}%`;
+      const tickPos = clamp(50 + (this.pitch / MAX_TILT) * 50, 0, 100);
+      $("ladder-tick").style.left = `${tickPos}%`;
+      const label = $("ladder-label");
+      const level = Math.abs(this.pitch) < tol;
+      label.textContent = level ? "LEVEL" : this.pitch > 0 ? "NOSE DOWN" : "NOSE UP";
+      label.className = level ? "level" : "";
+      const vs = $("ladder-vs");
+      vs.textContent = `VS ${this.vel.y >= 0 ? "+" : ""}${this.vel.y.toFixed(1)} m/s`;
+      vs.classList.toggle("danger", this.vel.y < -5.5);
+    }
+
+    // Pad navigator: shown when fuel runs low (or always useful when airborne).
+    const padNav = $("pad-nav");
+    const showPad = playing && !this.grounded && this.fuel < 45;
+    padNav.classList.toggle("hidden", !showPad);
+    if (showPad) {
+      const dx = this.world.padPos.x - this.pos.x;
+      const dz = this.world.padPos.z - this.pos.z;
+      $("pad-dist").textContent = Math.round(Math.hypot(dx, dz)) + "m";
+      const fwdH = new THREE.Vector3(-Math.sin(this.yaw), 0, -Math.cos(this.yaw));
+      const right = new THREE.Vector3().crossVectors(fwdH, new THREE.Vector3(0, 1, 0));
+      const toPad = new THREE.Vector3(dx, 0, dz).normalize();
+      const rel = Math.atan2(toPad.dot(right), toPad.dot(fwdH));
+      $("pad-arrow").style.transform = `rotate(${Math.round((rel * 180) / Math.PI)}deg)`;
+    }
+
+    // Nose pip (not in Original) and Seeker lock bracket.
+    $("nose-pip").classList.toggle("hidden", !(playing && settings.preset !== "original"));
+    const bracket = $("lock-bracket");
+    const target = playing ? this.pickTarget() : null;
+    if (target) {
+      const v = target.group.position.clone().project(this.camera);
+      if (v.z < 1 && Math.abs(v.x) < 1.05 && Math.abs(v.y) < 1.05) {
+        bracket.classList.remove("hidden");
+        bracket.style.left = `${(v.x * 0.5 + 0.5) * 100}%`;
+        bracket.style.top = `${(-v.y * 0.5 + 0.5) * 100}%`;
+      } else bracket.classList.add("hidden");
+    } else bracket.classList.add("hidden");
   }
 
   updateHint() {
     const hint = $("hint");
     if (this.state !== "playing") { hint.classList.add("hidden"); return; }
+    if (this.grounded && this.onPad && !this.dead) {
+      let t = "";
+      if (this.fuel < 99) t = "Refuelling" + (this.missiles < 3 ? " + rearming Seekers…" : "…");
+      else if (this.missiles < 3) t = "Rearming Seekers…";
+      else if (this.bombsEnabled() && this.bombs < 2) t = "Rearming Pulse bombs…";
+      if (t) { hint.textContent = t; hint.classList.remove("hidden"); return; }
+    }
     const trained = settings.trained;
     let text = "";
     if (!trained) {
@@ -1601,7 +1857,11 @@ class Game {
     this.updateParticles(rawDt);
 
     if (this.state === "title") {
+      this.updateAttract(rawDt);
       this.stepPlayer(rawDt, true);
+      this.updateEnemies(rawDt);
+      this.updateBullets(rawDt);
+      this.updateMissiles(rawDt);
     } else if (this.state === "playing") {
       // Two fixed substeps for stable landing feel.
       const sub = 2;

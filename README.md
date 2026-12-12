@@ -9,7 +9,8 @@ score that charges you a point for every shot.
 > REDSPORE is an original work inspired by classic 1987 Archimedes-era
 > 3D flight games. It is not affiliated with, endorsed by, or derived
 > from any existing game, publisher, or rights holder. All code, art
-> and sound are original. No monetisation, ever.
+> and sound are original. No monetisation, ever. (Display typeface:
+> Chakra Petch, SIL OFL 1.1, self-hosted in `src/assets/fonts/`.)
 
 The full design specification (with the locked decisions) is in
 [`SPEC.md`](SPEC.md).
@@ -40,6 +41,10 @@ extra-life awards, seeded-world determinism, infection fractions).
 Desktop + mouse recommended (keyboard fallback included). Progress,
 settings and high scores live in your browser's `localStorage` only —
 there is no account and no server.
+
+**Munitions:** Seeker missiles and Pulse bombs are rearmed (+1/sec,
+to 3 / 2) while landed on the pad, alongside fuel — and you also gain
++1 of each with every extra life (every 5,000 pts).
 
 ## How to fly
 
@@ -77,7 +82,7 @@ coverage), `src/craft.ts` (low-poly craft meshes), `src/audio.ts`
 
 ## Verification performed
 
-- `npm test` — 19 Vitest tests pass (rules + world generation/infection).
+- `npm test` — 21 Vitest tests pass (rules incl. pad-rearm + world generation/infection).
 - `npm run build` typechecks and builds clean.
 - Logic simulated headlessly in a real browser (fixed-step):
   takeoff/forward flight, gentle pad landing + refuel (20→97 fuel),
@@ -90,10 +95,19 @@ coverage), `src/craft.ts` (low-poly craft meshes), `src/audio.ts`
 - Human playtest: flight feel approved; first full run reached wave 5
   (7,347 pts, 33 kills, 11% land infected).
 
-Known tuning notes from playtest (not yet applied): wave 3 incoming
-fire feels heavy, cannon accuracy is low (~5%), and pad landings for
-fuel are demanding. Firefox/Safari device checks also still pending —
-only Chromium was available in the test environment.
+Polish pass (post-playtest): scripted attract-mode demo (takeoff,
+strafing runs, Seeker shot, landing loop over a live island), pad
+rearm for Seekers/Pulse bombs, pitch-ladder landing instrument
+(level band + vertical speed), low-fuel pad navigator, Seeker lock
+bracket, Forgiving/Training nose pip, wave-3 Interceptor gating,
+redesigned VTOL lifter with gimballed nozzle, and a reworked UI
+(self-hosted Chakra Petch display font, clipped panels, scanlines in
+retro mode). The demo director, rearm, and instruments were verified
+by fixed-step browser simulation; title/HUD/craft visually checked.
+
+Still pending: land-pressure tuning (11% infected in the reference
+run — held until more playtest data), and Firefox/Safari device
+checks — only Chromium was available in the test environment.
 
 Flight *feel* and difficulty balance still want human playtesting —
 that's the M0/M4 gate in `SPEC.md` §10.
