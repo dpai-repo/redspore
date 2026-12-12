@@ -1,0 +1,164 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="description" content="REDSPORE — an original, non-commercial homage to pioneering 1987 Archimedes-era 3D flight games. Defend the island from the red spore!" />
+    <title>REDSPORE</title>
+    <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Ccircle cx='16' cy='16' r='13' fill='%23b02020'/%3E%3Ccircle cx='12' cy='12' r='3' fill='%23ff6b5e'/%3E%3C/svg%3E" />
+  </head>
+  <body>
+    <div id="app"></div>
+
+    <!-- In-game HUD -->
+    <div id="hud" class="hidden">
+      <div class="radar-wrap panel">
+        <div class="panel-label">SCANNER</div>
+        <canvas id="radar" width="192" height="192"></canvas>
+        <div id="radar-mode">ISLAND</div>
+      </div>
+
+      <div class="score-box panel">
+        <div class="panel-label">SCORE</div>
+        <div id="score">0</div>
+        <div id="lives" title="Warden lifters remaining"></div>
+      </div>
+
+      <div class="status-box panel">
+        <div class="panel-label">FUEL</div>
+        <div id="fuel-bar"><div id="fuel-fill"></div></div>
+        <div class="status-line"><span>ALT</span><b id="altitude">0m</b><span>SPD</span><b id="speed">0</b></div>
+        <div class="status-line"><span>WAVE</span><b id="wave-num">1</b><span>HOSTILES</span><b id="hostiles">0</b></div>
+        <div class="status-line"><span>INFECTED</span><b id="infection-pct">0%</b></div>
+      </div>
+
+      <div class="weapons-box panel">
+        <div><span class="w-icon">➤</span> SEEKER <b id="missiles">3</b></div>
+        <div id="pulse-row"><span class="w-icon">◉</span> PULSE <b id="bombs">2</b></div>
+        <div class="w-hint" id="weapon-hint">MBTN / SHIFT · SPACE</div>
+      </div>
+
+      <div id="message"></div>
+      <div id="score-pop"></div>
+      <div id="hint" class="hidden"></div>
+      <div id="lock-hint" class="hidden">CLICK TO CAPTURE MOUSE</div>
+      <div id="damage-flash"></div>
+    </div>
+
+    <!-- Title / attract screen -->
+    <div id="title-screen" class="screen">
+      <div class="title-panel panel-heavy">
+        <h1>REDSPORE</h1>
+        <p class="tagline">One lifter. One island. A creeping red tide.</p>
+        <p class="sub">
+          Alien sowers are seeding a mutating spore across the island.
+          Tilt, thrust and fight gravity to stop them — and mind your fuel.
+        </p>
+        <div class="menu-buttons">
+          <button id="btn-play" class="primary">▶ &nbsp;TAKE OFF</button>
+          <button id="btn-how">HOW TO FLY</button>
+          <button id="btn-settings">SETTINGS</button>
+          <button id="btn-scores">HIGH SCORES</button>
+        </div>
+
+        <div id="how-panel" class="sub-panel hidden">
+          <h3>HOW TO FLY</h3>
+          <table>
+            <tr><td>Mouse</td><td>Pitch &amp; turn (mouse up = nose down). Tilt persists — bring it back to centre to level out.</td></tr>
+            <tr><td>Hold LMB</td><td>Thrust along the lifter's underside. No thrust = falling. There's a ceiling!</td></tr>
+            <tr><td>Hold RMB</td><td>Cannon. Every round costs 1 point — aim carefully!</td></tr>
+            <tr><td>Middle mouse / Shift</td><td>Launch a Seeker missile (homing).</td></tr>
+            <tr><td>Space</td><td>Pulse bomb (short range; Original/Training only).</td></tr>
+            <tr><td>W A S D</td><td>Keyboard steering fallback.</td></tr>
+            <tr><td>Tab</td><td>Scanner zoom. &nbsp; <b>P</b> pause &nbsp; <b>M</b> mute</td></tr>
+          </table>
+          <p><b>Land level</b> on the pad to refuel — too fast or too tilted and you'll crash.
+          Watch the scanner: if a radar tower is destroyed, that sector goes dark.
+          Infected woods breed Blighted enemies. Kill Sowers first — every second they live, more land turns red.
+          At 100% infected, the island falls.</p>
+          <p class="foes">Friendly field guide — Sower (spreads spore) · Duster (high, fast, drops spore canisters) ·
+          Skimmer (patrol gunner) · Dart (kamikaze) · Interceptor (shielded hunter) ·
+          Blighted (mutated, worse) · Lure (rare: tractor beam drains fuel) · Mireling (rare secret south in the water…)</p>
+        </div>
+
+        <div id="settings-panel" class="sub-panel hidden">
+          <h3>SETTINGS</h3>
+          <label>Difficulty
+            <select id="preset-sel">
+              <option value="forgiving">Forgiving (recommended)</option>
+              <option value="original">Original (1987-brutal)</option>
+              <option value="training">Training (assists on)</option>
+            </select>
+          </label>
+          <label>Mouse sensitivity <input type="range" id="sens" min="30" max="300" value="100" /> <span id="sens-val">100%</span></label>
+          <label><input type="checkbox" id="invert-y" /> Invert pitch</label>
+          <label><input type="checkbox" id="autolevel-toggle" /> Auto-level assist (gentle spring to level)</label>
+          <label><input type="checkbox" id="retro-toggle" checked /> Retro render (640×480 upscale)</label>
+          <label>Volume <input type="range" id="volume" min="0" max="100" value="80" /></label>
+          <div class="rebinds">
+            <div>Rebind keys (click, then press a key):</div>
+            <button class="rebind" data-bind="missile">Seeker: <span>Shift</span></button>
+            <button class="rebind" data-bind="pulse">Pulse: <span>Space</span></button>
+            <button class="rebind" data-bind="zoom">Scanner zoom: <span>Tab</span></button>
+            <button class="rebind" data-bind="pause">Pause: <span>P</span></button>
+          </div>
+          <p class="tiny">Settings, scores and your training are saved in this browser only.</p>
+        </div>
+
+        <div id="scores-panel" class="sub-panel hidden">
+          <h3>HIGH SCORES</h3>
+          <ol id="score-list"></ol>
+        </div>
+
+        <p class="tiny credits">
+          REDSPORE is an original, non-commercial homage inspired by pioneering 1987
+          Archimedes-era 3D flight games. It is not affiliated with, endorsed by, or
+          derived from any existing game, publisher, or rights holder.
+          All code, art and sound are original. No monetisation, ever.
+        </p>
+      </div>
+    </div>
+
+    <!-- Pause -->
+    <div id="pause-screen" class="screen hidden">
+      <div class="title-panel panel-heavy small">
+        <h2>PAUSED</h2>
+        <p id="pause-info"></p>
+        <div class="menu-buttons">
+          <button id="btn-resume" class="primary">RESUME</button>
+          <button id="btn-restart-run">RESTART RUN</button>
+          <button id="btn-quit-title">TITLE SCREEN</button>
+        </div>
+        <p class="tiny">P / Esc resumes. Mouse capture resumes on click.</p>
+      </div>
+    </div>
+
+    <!-- Wave clear tally -->
+    <div id="tally-screen" class="screen hidden">
+      <div class="title-panel panel-heavy small">
+        <h2 id="tally-title">WAVE CLEAR!</h2>
+        <div id="tally-stats"></div>
+        <div class="menu-buttons">
+          <button id="btn-next-wave" class="primary">NEXT WAVE ▶</button>
+        </div>
+      </div>
+    </div>
+
+    <!-- Game over -->
+    <div id="gameover-screen" class="screen hidden">
+      <div class="title-panel panel-heavy small">
+        <h2 id="gameover-title">THE ISLAND HAS FALLEN</h2>
+        <div id="gameover-stats"></div>
+        <label class="initials">Initials <input id="initials" maxlength="3" value="ACE" /></label>
+        <div class="menu-buttons">
+          <button id="btn-save-score" class="primary">SAVE SCORE</button>
+          <button id="btn-again">FLY AGAIN</button>
+          <button id="btn-gameover-title">TITLE SCREEN</button>
+        </div>
+        <p class="tiny" id="gameover-note"></p>
+      </div>
+    </div>
+
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>
