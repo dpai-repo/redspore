@@ -28,6 +28,15 @@ npm run build      # → dist/
 npm run preview    # serve the production build
 ```
 
+**GitHub Pages:** `.github/workflows/pages.yml` builds, tests and
+deploys `dist/` on every push to `main`. One-time setup in the GitHub
+repo: *Settings → Pages → Source: GitHub Actions*. (The Vite `base: "./"`
+makes the build work from a project subpath.) No remote has been
+configured yet — add yours with `git remote add origin <url>` and push.
+
+**Tests:** `npm test` (Vitest — landing rules, wave composition,
+extra-life awards, seeded-world determinism, infection fractions).
+
 Desktop + mouse recommended (keyboard fallback included). Progress,
 settings and high scores live in your browser's `localStorage` only —
 there is no account and no server.
@@ -68,12 +77,23 @@ coverage), `src/craft.ts` (low-poly craft meshes), `src/audio.ts`
 
 ## Verification performed
 
+- `npm test` — 19 Vitest tests pass (rules + world generation/infection).
 - `npm run build` typechecks and builds clean.
 - Logic simulated headlessly in a real browser (fixed-step):
   takeoff/forward flight, gentle pad landing + refuel (20→97 fuel),
   Seeker missile kill, radar-tower destruction, virus spread, and
   wave-clear → tally flow all pass.
+- Pointer-lock-denied fallback verified headlessly (absolute-mouse
+  stick drives pitch/yaw, lock hint shows); adaptive quality verified
+  to step particle counts down under sustained slow frames.
 - Title attract-mode autopilot, title/HUD screens visually checked.
+- Human playtest: flight feel approved; first full run reached wave 5
+  (7,347 pts, 33 kills, 11% land infected).
+
+Known tuning notes from playtest (not yet applied): wave 3 incoming
+fire feels heavy, cannon accuracy is low (~5%), and pad landings for
+fuel are demanding. Firefox/Safari device checks also still pending —
+only Chromium was available in the test environment.
 
 Flight *feel* and difficulty balance still want human playtesting —
 that's the M0/M4 gate in `SPEC.md` §10.
