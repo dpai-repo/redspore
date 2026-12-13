@@ -136,10 +136,15 @@ html, body { margin: 0; height: 100%; overflow: hidden; background: #0b1622; col
 #ladder-vs { font-size: 11px; color: var(--dim); font-variant-numeric: tabular-nums; letter-spacing: 0.08em; }
 #ladder-vs.danger { color: var(--bad); font-weight: 700; }
 
-/* Forgiving/Training nose pip + Seeker lock bracket */
-#nose-pip {
-  position: absolute; left: 50%; top: 54%; width: 9px; height: 9px; margin: -4px 0 0 -4px;
-  border: 1.5px solid rgba(255,255,255,0.85); border-radius: 50%;
+/* Cannon impact marker (projected ray-to-terrain point) + Seeker lock bracket */
+#aim-marker {
+  position: absolute; width: 16px; height: 16px; margin: -9px 0 0 -9px;
+  border: 2px solid #ffb340; transform: rotate(45deg);
+  box-shadow: 0 0 8px rgba(255,179,64,0.75);
+}
+#aim-marker::after {
+  content: ""; position: absolute; left: 50%; top: 50%; width: 4px; height: 4px;
+  margin: -2px 0 0 -2px; background: #ffb340; border-radius: 50%;
 }
 #lock-bracket {
   position: absolute; width: 30px; height: 30px; margin: -15px 0 0 -15px;

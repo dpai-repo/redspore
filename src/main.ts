@@ -839,10 +839,18 @@ class Game {
     const desiredYaw = Math.atan2(-dx, -dz);
     const d = angleDelta(desiredYaw, this.yaw);
     this.stickX = clamp(-d * 1.35, -1, 1);
+    // PD altitude control: desired climb rate ∝ altitude error (gentler near
+    // the ground target), then pitch/thrust to achieve it. Pitching down
+    // reduces the vertical thrust component, so "need climb" → level the
+    // craft and thrust; "need descent" → pitch down and/or cut thrust.
+    // (The previous bang-bang logic porpoised up to the ceiling.)
     const altErr = p.y - this.pos.y;
     const distH = Math.hypot(dx, dz);
-    this.stickY = altErr > 4 ? 0.5 : altErr < -4 ? -0.08 : distH > 40 ? 0.34 : 0.16;
-    this.autopilotThrust = this.vel.y < 1.2 || altErr > 0;
+    const desVy = clamp(altErr * 0.5, distH < 15 ? -4 : -6, 6);
+    const velErr = desVy - this.vel.y;
+    const cruise = distH > 40 ? 0.34 : 0.18;
+    this.stickY = clamp(cruise - velErr * 0.07, -0.25, 0.85);
+    this.autopilotThrust = velErr > -1.5;
   }
 
   spawnDemoMissile(target: Enemy) {
@@ -865,9 +873,9 @@ class Game {
     const anyTarget = sowers[0] ?? this.enemies.find((e) => e.kind !== "mireling") ?? null;
 
     switch (this.demoPhase) {
-      case 0: { // takeoff & climb
-        this.demoPoint.set(pad.x, pad.y + 38, pad.z);
-        if (this.demoT > 6 || this.pos.y > pad.y + 34) this.setDemoPhase(1);
+      case 0: { // takeoff & climb (stays low — gameplay lives near the surface)
+        this.demoPoint.set(pad.x, pad.y + 18, pad.z);
+        if (this.demoT > 5 || this.pos.y > pad.y + 15) this.setDemoPhase(1);
         break;
       }
       case 1: { // transit to a point behind the first Sower
@@ -906,9 +914,9 @@ class Game {
           this.demoFired = true;
           const fwdH = new THREE.Vector3(-Math.sin(this.yaw), 0, -Math.cos(this.yaw));
           this.demoPoint.copy(this.pos).addScaledVector(fwdH, 110);
-          this.demoPoint.y = this.pos.y + 36;
+          this.demoPoint.y = this.pos.y + 18;
         }
-        if (this.demoT > 3.5) this.setDemoPhase(4);
+        if (this.demoT > 2.6) this.setDemoPhase(4);
         break;
       }
       case 4: { // Seeker shot at the second Sower, then head home high
@@ -917,8 +925,8 @@ class Game {
           const t = sowers[1] ?? sowers[0] ?? anyTarget;
           if (t) this.spawnDemoMissile(t);
         }
-        this.demoPoint.set(pad.x, pad.y + 42, pad.z);
-        if (this.demoT > 4) this.setDemoPhase(5);
+        this.demoPoint.set(pad.x, pad.y + 20, pad.z);
+        if (this.demoT > 3) this.setDemoPhase(5);
         break;
       }
       case 5: { // low pass over the infected ground near the first Sower
@@ -1605,14 +1613,44 @@ class Game {
   // ---------------- camera ----------------
   updateCamera(dt: number) {
     const fwdH = new THREE.Vector3(-Math.sin(this.yaw), 0, -Math.cos(this.yaw));
+    if (this.state === "title" && this.demoActive) {
+      // Cinematic attract cameras, keyed to the demo phase. Gameplay happens
+      // low over the surface, so the demo cameras stay low too:
+      //  - strafe / low pass: ground tracking shot beside the target, looking
+      //    back as the lifter dives past (action fills the frame)
+      //  - climb / missile: wide three-quarter chase
+      //  - transit / takeoff / landing: close chase from behind-right
+      const fwdH = new THREE.Vector3(-Math.sin(this.yaw), 0, -Math.cos(this.yaw));
+      const right = new THREE.Vector3().crossVectors(fwdH, new THREE.Vector3(0, 1, 0));
+      let desired: THREE.Vector3;
+      let look: THREE.Vector3;
+      let rate: number;
+      if (this.demoPhase === 2 || this.demoPhase === 5) {
+        const t = this.enemies.find((e) => e.kind === "sower") ?? this.enemies[0];
+        const anchor = t ? t.group.position.clone() : this.pos.clone();
+        desired = anchor.clone().addScaledVector(fwdH, -14).addScaledVector(right, 16);
+        desired.y = Math.max(this.groundAt(desired.x, desired.z) + 2.6, Math.min(desired.y, anchor.y + 2.5));
+        look = this.pos.clone().lerp(anchor, 0.3);
+        rate = 3.2;
+      } else if (this.demoPhase === 3 || this.demoPhase === 4) {
+        desired = this.pos.clone().addScaledVector(fwdH, -24).addScaledVector(right, 10).add(new THREE.Vector3(0, 8, 0));
+        look = this.pos.clone().addScaledVector(fwdH, 8);
+        rate = 3;
+      } else {
+        desired = this.pos.clone().addScaledVector(fwdH, -12).addScaledVector(right, 4.5).add(new THREE.Vector3(0, 3.4, 0));
+        look = this.pos.clone().addScaledVector(fwdH, 7).add(new THREE.Vector3(0, 0.5, 0));
+        rate = 4.5;
+      }
+      this.camPos.lerp(desired, Math.min(1, dt * rate));
+      this.camPos.y = Math.max(this.camPos.y, this.groundAt(this.camPos.x, this.camPos.z) + 1.1);
+      this.camera.position.copy(this.camPos);
+      this.camera.lookAt(look);
+      return;
+    }
     if (this.state === "title" || this.state === "gameover") {
-      // Cinematic orbit around the lifter; distance/height vary by demo phase.
-      const camCfg = [
-        { r: 24, h: 9 }, { r: 20, h: 7 }, { r: 15, h: 3.5 }, { r: 22, h: 8 },
-        { r: 21, h: 7 }, { r: 16, h: 3 }, { r: 20, h: 7 }, { r: 24, h: 10 },
-      ][this.demoPhase] ?? { r: 21, h: 8 };
+      // Fallback orbit (game-over screen dressing).
       const t = this.elapsed * 0.06;
-      const desired = this.pos.clone().add(new THREE.Vector3(Math.cos(t) * camCfg.r, camCfg.h, Math.sin(t) * camCfg.r));
+      const desired = this.pos.clone().add(new THREE.Vector3(Math.cos(t) * 21, 8, Math.sin(t) * 21));
       this.camPos.lerp(desired, Math.min(1, dt * 1.2));
       this.camera.position.copy(this.camPos);
       this.camera.lookAt(this.pos.clone().add(new THREE.Vector3(0, 1, 0)));
@@ -1713,8 +1751,8 @@ class Game {
       $("pad-arrow").style.transform = `rotate(${Math.round((rel * 180) / Math.PI)}deg)`;
     }
 
-    // Nose pip (not in Original) and Seeker lock bracket.
-    $("nose-pip").classList.toggle("hidden", !(playing && settings.preset !== "original"));
+    // Seeker lock bracket. (The cannon impact marker is updated separately
+    // in updateAimMarker, after the camera moves.)
     const bracket = $("lock-bracket");
     const target = playing ? this.pickTarget() : null;
     if (target) {
@@ -1752,6 +1790,32 @@ class Game {
     }
     if (text) { hint.textContent = text; hint.classList.remove("hidden"); }
     else hint.classList.add("hidden");
+  }
+
+  /**
+   * Cannon impact marker: marches the nose ray to the terrain and marks the
+   * actual strike point on screen. Replaces the old static nose pip, which
+   * sat on the ship model under the chase camera and meant nothing.
+   * Forgiving/Training only; hidden grounded, aiming at sky, or off-screen.
+   */
+  updateAimMarker() {
+    const el = $("aim-marker");
+    if (settings.preset === "original" || this.dead || this.grounded) { el.classList.add("hidden"); return; }
+    const fwd = this.craftForward();
+    const origin = this.pos.clone().addScaledVector(fwd, 3.8);
+    let hit: THREE.Vector3 | null = null;
+    for (let d = 4; d <= 220; d += 3) {
+      const p = origin.clone().addScaledVector(fwd, d);
+      if (p.y <= this.groundAt(p.x, p.z) + 0.3) { hit = p; break; }
+      if (p.y > 190) break;
+    }
+    if (!hit) { el.classList.add("hidden"); return; }
+    this.camera.updateMatrixWorld();
+    const v = hit.clone().project(this.camera);
+    if (v.z > 1 || v.z < -1 || Math.abs(v.x) > 1.02 || Math.abs(v.y) > 1.02) { el.classList.add("hidden"); return; }
+    el.classList.remove("hidden");
+    el.style.left = `${(v.x * 0.5 + 0.5) * 100}%`;
+    el.style.top = `${(-v.y * 0.5 + 0.5) * 100}%`;
   }
 
   drawRadar() {
@@ -1914,6 +1978,7 @@ class Game {
     }
 
     this.updateCamera(rawDt);
+    if (this.state === "playing") this.updateAimMarker();
     this.renderer.render(this.scene, this.camera);
   }
 }

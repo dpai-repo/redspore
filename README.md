@@ -96,10 +96,12 @@ coverage), `src/craft.ts` (low-poly craft meshes), `src/audio.ts`
   (7,347 pts, 33 kills, 11% land infected).
 
 Polish pass (post-playtest): scripted attract-mode demo (takeoff,
-strafing runs, Seeker shot, landing loop over a live island), pad
+strafing runs, Seeker shot, landing loop over a live island) with
+cinematic per-phase cameras that stay low over the surface, pad
 rearm for Seekers/Pulse bombs, pitch-ladder landing instrument
 (level band + vertical speed), low-fuel pad navigator, Seeker lock
-bracket, Forgiving/Training nose pip, wave-3 Interceptor gating,
+bracket, Forgiving/Training cannon-impact marker (projects the nose
+ray to its terrain strike point), wave-3 Interceptor gating,
 redesigned VTOL lifter with gimballed nozzle, and a reworked UI
 (self-hosted Chakra Petch display font, clipped panels, scanlines in
 retro mode). The demo director, rearm, and instruments were verified
