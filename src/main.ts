@@ -1721,6 +1721,37 @@ class Game {
     (this.pGeo.getAttribute("color") as THREE.BufferAttribute).needsUpdate = true;
   }
 
+  /**
+   * Terrain line-of-sight resolver for cameras: samples the segment from the
+   * ship to the desired camera point and lifts the camera (or pulls it
+   * closer, for severe blockages) until the segment clears the ground —
+   * so the ship never disappears behind a ridge between camera and craft.
+   */
+  clearCameraLOS(desired: THREE.Vector3, target: THREE.Vector3): THREE.Vector3 {
+    const out = desired.clone();
+    for (let attempt = 0; attempt < 3; attempt++) {
+      const seg = out.clone().sub(target);
+      const len = seg.length();
+      if (len < 0.01) break;
+      let lift = 0;
+      const steps = Math.max(2, Math.ceil(len / 3));
+      for (let i = 1; i <= steps; i++) {
+        const t = i / steps;
+        if (t < 0.12) continue; // right at the ship: never mind
+        const px = target.x + seg.x * t;
+        const py = target.y + seg.y * t;
+        const pz = target.z + seg.z * t;
+        const clearance = this.groundAt(px, pz) + 1.3;
+        if (py < clearance) lift = Math.max(lift, (clearance - py) / t);
+      }
+      if (lift <= 0.01) break;
+      if (lift <= 18) { out.y += lift; break; }
+      out.lerp(target, 0.25); // severe blockage: get closer instead of sky-high
+    }
+    out.y = Math.max(out.y, this.groundAt(out.x, out.z) + 1.1);
+    return out;
+  }
+
   // ---------------- camera ----------------
   updateCamera(dt: number) {
     const fwdH = new THREE.Vector3(-Math.sin(this.yaw), 0, -Math.cos(this.yaw));
@@ -1739,12 +1770,12 @@ class Game {
       if (this.demoState === "engage") {
         const t = this.enemies.find((e) => e.kind === "sower") ?? this.enemies[0];
         const anchor = t ? t.group.position.clone() : this.pos.clone();
-        desired = anchor.clone().addScaledVector(fwdH, -14).addScaledVector(right, 16);
+        desired = anchor.clone().addScaledVector(fwdH, -10).addScaledVector(right, 11);
         desired.y = Math.max(this.groundAt(desired.x, desired.z) + 2.6, Math.min(desired.y, anchor.y + 2.5));
         look = this.pos.clone().lerp(anchor, 0.3);
         rate = 3.2;
       } else if (this.demoState === "return") {
-        desired = this.pos.clone().addScaledVector(fwdH, -24).addScaledVector(right, 10).add(new THREE.Vector3(0, 8, 0));
+        desired = this.pos.clone().addScaledVector(fwdH, -19).addScaledVector(right, 8).add(new THREE.Vector3(0, 6.5, 0));
         look = this.pos.clone().addScaledVector(fwdH, 8);
         rate = 3;
       } else if (this.demoState === "recover") {
@@ -1753,12 +1784,13 @@ class Game {
         look = this.pos.clone().addScaledVector(fwdH, 9);
         rate = 5;
       } else {
-        desired = this.pos.clone().addScaledVector(fwdH, -12).addScaledVector(right, 4.5).add(new THREE.Vector3(0, 3.4, 0));
+        desired = this.pos.clone().addScaledVector(fwdH, -10).addScaledVector(right, 4).add(new THREE.Vector3(0, 3, 0));
         look = this.pos.clone().addScaledVector(fwdH, 7).add(new THREE.Vector3(0, 0.5, 0));
         rate = 4.5;
       }
+      desired = this.clearCameraLOS(desired, this.pos);
       this.camPos.lerp(desired, Math.min(1, dt * rate));
-      this.camPos.y = Math.max(this.camPos.y, this.groundAt(this.camPos.x, this.camPos.z) + 1.1);
+      this.camPos.copy(this.clearCameraLOS(this.camPos, this.pos));
       this.camera.position.copy(this.camPos);
       this.camera.lookAt(look);
       return;
@@ -1768,16 +1800,19 @@ class Game {
       const t = this.elapsed * 0.06;
       const desired = this.pos.clone().add(new THREE.Vector3(Math.cos(t) * 21, 8, Math.sin(t) * 21));
       this.camPos.lerp(desired, Math.min(1, dt * 1.2));
+      this.camPos.copy(this.clearCameraLOS(this.camPos, this.pos));
       this.camera.position.copy(this.camPos);
       this.camera.lookAt(this.pos.clone().add(new THREE.Vector3(0, 1, 0)));
       return;
     }
-    const back = fwdH.clone().multiplyScalar(-10.5);
-    const desired = this.pos.clone().add(back).add(new THREE.Vector3(0, 4.4, 0));
+    const back = fwdH.clone().multiplyScalar(-9.5);
+    let desired = this.pos.clone().add(back).add(new THREE.Vector3(0, 3.8, 0));
     const minY = this.groundAt(this.pos.x, this.pos.z) + 1.4;
     desired.y = Math.max(desired.y, minY);
+    desired = this.clearCameraLOS(desired, this.pos);
     this.camPos.lerp(desired, Math.min(1, dt * 5));
     this.camPos.y = Math.max(this.camPos.y, this.groundAt(this.camPos.x, this.camPos.z) + 1.2);
+    this.camPos.copy(this.clearCameraLOS(this.camPos, this.pos));
     this.camera.position.copy(this.camPos);
     const aim = this.pos.clone().addScaledVector(fwdH, 9).add(new THREE.Vector3(0, -1 - this.pitch * 3, 0));
     this.camera.lookAt(aim);
