@@ -111,11 +111,16 @@ class Game {
   fpsEma = 16;
   adaptT = 2;
   attractWp = 0;
-  // Attract-mode demo director (see setupDemo/updateAttract).
+  // Attract-mode AI pilot (see setupDemo/updateAttract/demoSteer).
   demoActive = false;
-  demoPhase = 0;
+  demoState: "takeoff" | "engage" | "recover" | "return" | "land" | "parked" = "takeoff";
+  demoPrevState: "takeoff" | "engage" | "recover" | "return" | "land" | "parked" = "engage";
   demoT = 0;
-  demoFired = false;
+  demoElapsed = 0;
+  demoSortieT = 0;
+  demoLandings = 0;
+  demoMissileCd = 0;
+  demoRespawnT = 0;
   demoPoint = new THREE.Vector3();
   stars!: THREE.Points;
   clock = new THREE.Clock();
@@ -820,37 +825,98 @@ class Game {
     this.spawnEnemy("sower", this.randomLandPoint(70, 200));
     this.spawnEnemy("skimmer", this.randomLandPoint(40, 170));
     for (const e of this.enemies) e.required = false; // demo cast never gates a wave
-    this.setDemoPhase(0);
+    this.demoElapsed = 0;
+    this.demoLandings = 0;
+    this.demoMissileCd = 3;
+    this.demoRespawnT = 0;
+    this.setDemoState("takeoff");
   }
 
-  setDemoPhase(n: number) {
-    this.demoPhase = n;
+  setDemoState(s: typeof this.demoState) {
+    this.demoState = s;
     this.demoT = 0;
-    this.demoFired = false;
+    if (s === "takeoff" || s === "parked") this.demoSortieT = 0;
   }
 
-  demoSteer(_dt: number) {
-    if (this.demoPhase === 7) { // parked on the pad between loops
+  demoSteer(dt: number) {
+    if (this.demoState === "parked") {
       this.stickX = 0; this.stickY = 0; this.autopilotThrust = false;
+      return;
+    }
+    // Grounded on terrain (not the pad): immediate recovery — pitch up, full thrust.
+    if (this.grounded && !this.onPad) {
+      this.stickY = -0.35; this.autopilotThrust = true;
+      const p0 = this.demoPoint;
+      const desiredYaw0 = Math.atan2(-(p0.x - this.pos.x), -(p0.z - this.pos.z));
+      this.stickX = clamp(-angleDelta(desiredYaw0, this.yaw) * 1.6, -1, 1);
+      return;
+    }
+    // Landing controller: velocity-servo approach. Pitch/thrust alone can't
+    // brake horizontally without climbing (thrust beats gravity below ~63°
+    // pitch), so the pilot inner-loops velocity directly — speed ∝ distance
+    // to the pad, descending only when slow and close. Stick/thrust still
+    // drive the visual attitude and flame.
+    if (this.demoState === "land") {
+      const pad = this.world.padPos;
+      const dx = pad.x - this.pos.x, dz = pad.z - this.pos.z;
+      const distH = Math.hypot(dx, dz);
+      const horizSpeed = Math.hypot(this.vel.x, this.vel.z);
+      const desSpeed = clamp(distH * 0.4, 0, 11);
+      const speedErr = desSpeed - horizSpeed;
+      const desiredYaw = Math.atan2(-dx, -dz);
+      this.stickX = clamp(-angleDelta(desiredYaw, this.yaw) * 1.8, -1, 1);
+      const descend = distH < 9 && horizSpeed < 8;
+      const targetY = descend ? pad.y + 1.3 : pad.y + 12;
+      const desVy = clamp((targetY - this.pos.y) * 0.5, -3.5, 6);
+      const velErr = desVy - this.vel.y;
+      this.stickY = clamp(0.25 - velErr * 0.06 + speedErr * 0.04, -0.35, 0.9);
+      // During final descent keep thrust off (except arresting a fast sink):
+      // thrust-on at hover pitch out-climbs gravity and stalls the descent.
+      this.autopilotThrust = descend ? this.vel.y < -7 : velErr > -0.8 || horizSpeed < desSpeed + 2;
+      const dirX = distH > 0.01 ? dx / distH : 0;
+      const dirZ = distH > 0.01 ? dz / distH : 0;
+      const rate = distH < 20 ? 4.5 : 0.8;
+      const k = 1 - Math.exp(-rate * dt);
+      this.vel.x += (dirX * desSpeed - this.vel.x) * k;
+      this.vel.z += (dirZ * desSpeed - this.vel.z) * k;
+      this.vel.y += (desVy - this.vel.y) * k;
       return;
     }
     const p = this.demoPoint;
     const dx = p.x - this.pos.x, dz = p.z - this.pos.z;
     const desiredYaw = Math.atan2(-dx, -dz);
     const d = angleDelta(desiredYaw, this.yaw);
-    this.stickX = clamp(-d * 1.35, -1, 1);
-    // PD altitude control: desired climb rate ∝ altitude error (gentler near
-    // the ground target), then pitch/thrust to achieve it. Pitching down
-    // reduces the vertical thrust component, so "need climb" → level the
-    // craft and thrust; "need descent" → pitch down and/or cut thrust.
-    // (The previous bang-bang logic porpoised up to the ceiling.)
-    const altErr = p.y - this.pos.y;
+    this.stickX = clamp(-d * 1.85, -1, 1);
+    // Terrain shaping: aim above the ground ahead (not while landing/parked),
+    // so the pilot hugs hills instead of flying into them.
+    let targetY = p.y;
+    {
+      const fwdH = new THREE.Vector3(-Math.sin(this.yaw), 0, -Math.cos(this.yaw));
+      const aheadDist = clamp(this.vel.length() * 1.1 + 12, 18, 55);
+      const ahead = this.pos.clone().addScaledVector(fwdH, aheadDist);
+      targetY = Math.max(targetY, this.groundAt(ahead.x, ahead.z) + 11);
+      const mid = this.pos.clone().addScaledVector(fwdH, aheadDist * 0.5);
+      targetY = Math.max(targetY, this.groundAt(mid.x, mid.z) + 9);
+      // Never demand a climb of more than 9 m above current altitude from
+      // shaping alone — chasing a rising probe point balloons to the ceiling.
+      // Genuine threats are handled by the recover state instead.
+      targetY = Math.min(targetY, this.pos.y + 9);
+    }
+    const altErr = targetY - this.pos.y;
     const distH = Math.hypot(dx, dz);
-    const desVy = clamp(altErr * 0.5, distH < 15 ? -4 : -6, 6);
+    const desVy = clamp(altErr * 0.5, -8, 8);
     const velErr = desVy - this.vel.y;
-    const cruise = distH > 40 ? 0.34 : 0.18;
-    this.stickY = clamp(cruise - velErr * 0.07, -0.25, 0.85);
-    this.autopilotThrust = velErr > -1.5;
+    if (this.demoState === "recover") {
+      this.stickY = -0.32;
+      this.autopilotThrust = true;
+      return;
+    }
+    const cruise = this.demoState === "engage" ? (distH > 45 ? 0.55 : 0.34) : distH > 40 ? 0.36 : 0.2;
+    this.stickY = clamp(cruise - velErr * 0.09, -0.35, 1.0);
+    // Thrust follows climb-rate error, NOT speed: at any pitch under ~63°
+    // thrust beats gravity, so holding thrust for speed porpoises to the
+    // ceiling. Speed comes from pitch-down dives while thrust cycles.
+    this.autopilotThrust = velErr > -0.8 || this.vel.length() < 10;
   }
 
   spawnDemoMissile(target: Enemy) {
@@ -864,40 +930,84 @@ class Game {
     this.audio.missileLaunch();
   }
 
-  /** Scripted ~40s attract loop: takeoff → transit → strafe → climb → Seeker shot → low pass → land → reset. */
+  /**
+   * AI pilot for attract mode: continuous emergent dogfighting over a live
+   * island — pursuit with lead, cannon bursts, Seeker shots, terrain
+   * avoidance/recovery, periodic pad landings. The demo cast respawns so
+   * the action never runs dry; the island rebuilds every few landings.
+   */
   updateAttract(dt: number) {
     if (!this.demoActive) return;
     this.demoT += dt;
+    this.demoElapsed += dt;
+    if (this.demoState === "engage" || this.demoState === "recover") this.demoSortieT += dt;
+    this.demoMissileCd -= dt;
     const pad = this.world.padPos;
-    const sowers = this.enemies.filter((e) => e.kind === "sower");
-    const anyTarget = sowers[0] ?? this.enemies.find((e) => e.kind !== "mireling") ?? null;
 
-    switch (this.demoPhase) {
-      case 0: { // takeoff & climb (stays low — gameplay lives near the surface)
-        this.demoPoint.set(pad.x, pad.y + 18, pad.z);
-        if (this.demoT > 5 || this.pos.y > pad.y + 15) this.setDemoPhase(1);
+    // Keep the cast populated (2 Sowere + 1 Skimmer) so there's always action.
+    this.demoRespawnT -= dt;
+    if (this.demoRespawnT <= 0) {
+      this.demoRespawnT = 2;
+      const sowers = this.enemies.filter((e) => e.kind === "sower").length;
+      if (sowers < 2) {
+        this.spawnEnemy("sower", this.randomLandPoint(90, 220));
+        const e = this.enemies[this.enemies.length - 1]; if (e) e.required = false;
+      }
+      if (!this.enemies.some((e) => e.kind === "skimmer")) {
+        this.spawnEnemy("skimmer", this.randomLandPoint(60, 200));
+        const e = this.enemies[this.enemies.length - 1]; if (e) e.required = false;
+      }
+    }
+
+    const pickTarget = (): Enemy | null => {
+      let best: Enemy | null = null, bd = Infinity;
+      for (const e of this.enemies) {
+        if (e.kind === "mireling") continue;
+        const d = this.pos.distanceTo(e.group.position) + (e.kind === "sower" ? 0 : 40);
+        if (d < bd) { bd = d; best = e; }
+      }
+      return best;
+    };
+
+    // Terrain-threat recovery trigger (never while parked/landing/on the pad).
+    const agl = Math.max(0, this.pos.y - this.groundAt(this.pos.x, this.pos.z));
+    if (this.demoState !== "recover" && this.demoState !== "parked" && this.demoState !== "land" && this.demoState !== "takeoff") {
+      const fwdH = new THREE.Vector3(-Math.sin(this.yaw), 0, -Math.cos(this.yaw));
+      const ahead = this.pos.clone().addScaledVector(fwdH, 30);
+      const threatened = (this.grounded && !this.onPad) || (!this.grounded && agl < 7) || (!this.grounded && this.pos.y < this.groundAt(ahead.x, ahead.z) + 8);
+      if (threatened && !this.onPad) {
+        this.demoPrevState = this.demoState;
+        this.setDemoState("recover");
+      }
+    }
+
+    switch (this.demoState) {
+      case "takeoff": {
+        this.demoPoint.set(pad.x, pad.y + 17, pad.z);
+        if (this.pos.y > pad.y + 14 || this.demoT > 5) this.setDemoState("engage");
         break;
       }
-      case 1: { // transit to a point behind the first Sower
-        if (!anyTarget) { this.setDemoPhase(3); break; }
-        const tp = anyTarget.group.position;
-        const back = anyTarget.vel.clone(); back.y = 0;
-        if (back.lengthSq() > 0.1) back.normalize().multiplyScalar(-20); else back.set(0, 0, 0);
-        this.demoPoint.set(tp.x + back.x, tp.y + 7, tp.z + back.z);
-        if (this.pos.distanceTo(tp) < 58 || this.demoT > 9) this.setDemoPhase(2);
-        break;
-      }
-      case 2: { // strafing run on the Sower
-        const t = sowers[0] ?? null;
-        if (!t) { this.setDemoPhase(3); break; }
-        const tp = t.group.position.clone().addScaledVector(t.vel, 0.35);
-        this.demoPoint.copy(tp);
-        this.demoPoint.y += 2;
+      case "engage": {
+        const t = pickTarget();
+        if (!t) {
+          const a = this.demoElapsed * 0.25;
+          this.demoPoint.set(pad.x + Math.cos(a) * 120, pad.y + 24, pad.z + Math.sin(a) * 120);
+          break;
+        }
+        const tp = t.group.position;
+        const dist = this.pos.distanceTo(tp);
+        const lead = clamp(dist / 45, 0, 1.2);
+        const aim = tp.clone().addScaledVector(t.vel, lead);
+        const back = t.vel.clone(); back.y = 0;
+        if (back.lengthSq() > 0.1) back.normalize().multiplyScalar(-6);
+        aim.add(back);
+        aim.y += 3;
+        this.demoPoint.copy(aim);
+        // Cannon bursts when the nose is genuinely on the target.
         const fwd = this.craftForward();
-        const to = t.group.position.clone().sub(this.pos);
-        const dist = to.length();
+        const to = tp.clone().sub(this.pos);
         const ang = fwd.angleTo(to.clone().normalize());
-        if (ang < 0.14 && dist < 75 && dist > 10 && this.fireCd <= 0) {
+        if (ang < 0.16 && dist < 82 && dist > 9 && this.fireCd <= 0) {
           this.fireCd = 0.11;
           const dir = to.normalize();
           dir.x += (Math.random() - 0.5) * 0.015;
@@ -906,49 +1016,50 @@ class Game {
           dir.normalize();
           this.spawnBullet(this.pos.clone().addScaledVector(fwd, 3.8), dir.multiplyScalar(160), true);
         }
-        if (this.demoT > 4.5 || dist < 13) this.setDemoPhase(3);
-        break;
-      }
-      case 3: { // climb away (target fixed once, on entry)
-        if (!this.demoFired) {
-          this.demoFired = true;
-          const fwdH = new THREE.Vector3(-Math.sin(this.yaw), 0, -Math.cos(this.yaw));
-          this.demoPoint.copy(this.pos).addScaledVector(fwdH, 110);
-          this.demoPoint.y = this.pos.y + 18;
+        // Occasional Seeker spectacle at Sowere.
+        if (t.kind === "sower" && this.demoMissileCd <= 0 && dist > 35 && dist < 95 && ang < 0.35) {
+          this.spawnDemoMissile(t);
+          this.demoMissileCd = 7;
         }
-        if (this.demoT > 2.6) this.setDemoPhase(4);
+        if (this.demoSortieT > 26) this.setDemoState("return");
         break;
       }
-      case 4: { // Seeker shot at the second Sower, then head home high
-        if (!this.demoFired) {
-          this.demoFired = true;
-          const t = sowers[1] ?? sowers[0] ?? anyTarget;
-          if (t) this.spawnDemoMissile(t);
+      case "recover": {
+        const fwdH = new THREE.Vector3(-Math.sin(this.yaw), 0, -Math.cos(this.yaw));
+        this.demoPoint.copy(this.pos).addScaledVector(fwdH, 36);
+        this.demoPoint.y = this.groundAt(this.demoPoint.x, this.demoPoint.z) + 13;
+        if (this.demoT > 0.8 && agl > 12 && this.vel.y > -2) {
+          this.setDemoState(this.demoPrevState === "recover" ? "engage" : this.demoPrevState);
+        } else if (this.demoT > 6) {
+          this.setDemoState("return");
         }
-        this.demoPoint.set(pad.x, pad.y + 20, pad.z);
-        if (this.demoT > 3) this.setDemoPhase(5);
         break;
       }
-      case 5: { // low pass over the infected ground near the first Sower
-        const t = sowers[0] ?? anyTarget;
-        if (t) {
-          const tp = t.group.position;
-          this.demoPoint.set(tp.x - t.vel.x * 6, this.groundAt(tp.x, tp.z) + 5, tp.z - t.vel.z * 6);
-        } else {
-          this.demoPoint.set(pad.x, pad.y + 20, pad.z);
-        }
-        if (this.demoT > 5) this.setDemoPhase(6);
-        break;
-      }
-      case 6: { // return and land on the pad
+      case "return": {
+        this.demoPoint.set(pad.x, pad.y + 15, pad.z);
         const distH = Math.hypot(pad.x - this.pos.x, pad.z - this.pos.z);
-        this.demoPoint.set(pad.x, distH > 14 ? pad.y + 16 : pad.y + 1.3, pad.z);
-        if ((this.grounded && this.onPad) || this.demoT > 10) this.setDemoPhase(7);
+        if (distH < 13 || this.demoT > 12) this.setDemoState("land");
         break;
       }
-      case 7: { // parked breather, then rebuild the demo island and loop
+      case "land": {
+        const distH = Math.hypot(pad.x - this.pos.x, pad.z - this.pos.z);
+        this.demoPoint.set(pad.x, pad.y + 1.3, pad.z); // landing controller in demoSteer flies the approach
+        if (this.grounded && distH < 20) {
+          // On the deck (or its flattened apron) — parked is parked, for the demo.
+          this.demoLandings++;
+          this.setDemoState("parked");
+        } else if (this.grounded && !this.onPad && this.demoT > 1) {
+          this.setDemoState("takeoff"); // touched down off-pad: climb out and retry the cycle
+        }
+        if (this.demoT > 16) this.setDemoState("return");
+        break;
+      }
+      case "parked": {
         this.demoPoint.copy(this.pos);
-        if (this.demoT > 2.5) this.setupDemo(true);
+        if (this.demoT > 2.2) {
+          if (this.demoElapsed > 150 || this.demoLandings >= 3) this.setupDemo(true);
+          else this.setDemoState("takeoff");
+        }
         break;
       }
     }
@@ -1625,17 +1736,22 @@ class Game {
       let desired: THREE.Vector3;
       let look: THREE.Vector3;
       let rate: number;
-      if (this.demoPhase === 2 || this.demoPhase === 5) {
+      if (this.demoState === "engage") {
         const t = this.enemies.find((e) => e.kind === "sower") ?? this.enemies[0];
         const anchor = t ? t.group.position.clone() : this.pos.clone();
         desired = anchor.clone().addScaledVector(fwdH, -14).addScaledVector(right, 16);
         desired.y = Math.max(this.groundAt(desired.x, desired.z) + 2.6, Math.min(desired.y, anchor.y + 2.5));
         look = this.pos.clone().lerp(anchor, 0.3);
         rate = 3.2;
-      } else if (this.demoPhase === 3 || this.demoPhase === 4) {
+      } else if (this.demoState === "return") {
         desired = this.pos.clone().addScaledVector(fwdH, -24).addScaledVector(right, 10).add(new THREE.Vector3(0, 8, 0));
         look = this.pos.clone().addScaledVector(fwdH, 8);
         rate = 3;
+      } else if (this.demoState === "recover") {
+        // Close, low, urgent chase during the terrain-avoidance pull-up.
+        desired = this.pos.clone().addScaledVector(fwdH, -9).addScaledVector(right, 3).add(new THREE.Vector3(0, 2.2, 0));
+        look = this.pos.clone().addScaledVector(fwdH, 9);
+        rate = 5;
       } else {
         desired = this.pos.clone().addScaledVector(fwdH, -12).addScaledVector(right, 4.5).add(new THREE.Vector3(0, 3.4, 0));
         look = this.pos.clone().addScaledVector(fwdH, 7).add(new THREE.Vector3(0, 0.5, 0));

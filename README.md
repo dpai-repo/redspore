@@ -95,9 +95,10 @@ coverage), `src/craft.ts` (low-poly craft meshes), `src/audio.ts`
 - Human playtest: flight feel approved; first full run reached wave 5
   (7,347 pts, 33 kills, 11% land infected).
 
-Polish pass (post-playtest): scripted attract-mode demo (takeoff,
-strafing runs, Seeker shot, landing loop over a live island) with
-cinematic per-phase cameras that stay low over the surface, pad
+Polish pass (post-playtest): AI-piloted attract mode (pursuit with
+lead, cannon strafing, Seeker shots, terrain-avoidance recovery,
+pad landings, respawning demo cast) with cinematic per-behaviour
+cameras that stay low over the surface, pad
 rearm for Seekers/Pulse bombs, pitch-ladder landing instrument
 (level band + vertical speed), low-fuel pad navigator, Seeker lock
 bracket, Forgiving/Training cannon-impact marker (projects the nose
